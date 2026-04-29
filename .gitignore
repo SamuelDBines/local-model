@@ -1,0 +1,7 @@
+.cache/
+models/*.gguf
+bin/llama-cli
+bin/llama-cli.exe
+
+.env
+!.env.example
