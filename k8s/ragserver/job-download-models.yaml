@@ -1,0 +1,66 @@
+# Download chat + embedding GGUF into the models PVC before starting ragserver.
+#   kubectl apply -f k8s/ragserver/job-download-models.yaml
+#   kubectl -n ragserver wait --for=condition=complete job/download-models --timeout=900s
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: download-models
+  namespace: ragserver
+  labels:
+    app.kubernetes.io/name: ragserver
+    app.kubernetes.io/component: download-models
+spec:
+  backoffLimit: 3
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: ragserver
+        app.kubernetes.io/component: download-models
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: download
+          image: curlimages/curl:8.5.0
+          envFrom:
+            - configMapRef:
+                name: ragserver
+          command:
+            - /bin/sh
+            - -ec
+            - |
+              download_release() {
+                file="$1"
+                dest="/models/${file}"
+                if [ -f "$dest" ]; then
+                  echo "already present: $dest"
+                  ls -lh "$dest"
+                  return 0
+                fi
+                url="https://github.com/${MODEL_REPO}/releases/download/${MODEL_VERSION}/${file}"
+                echo "Downloading $url"
+                curl -L --fail --progress-bar -o "$dest" "$url"
+                ls -lh "$dest"
+              }
+
+              download_release "${CHAT_MODEL_FILE}"
+
+              embed_dest="/models/${EMBED_MODEL_FILE}"
+              if [ -f "$embed_dest" ]; then
+                echo "already present: $embed_dest"
+                ls -lh "$embed_dest"
+              elif [ -n "${EMBED_MODEL_URL}" ]; then
+                echo "Downloading embed from EMBED_MODEL_URL"
+                curl -L --fail --progress-bar -o "$embed_dest" "${EMBED_MODEL_URL}"
+                ls -lh "$embed_dest"
+              else
+                echo "WARN: ${EMBED_MODEL_FILE} missing and EMBED_MODEL_URL unset — copy embed GGUF to PVC or set EMBED_MODEL_URL in configmap"
+                exit 1
+              fi
+          volumeMounts:
+            - name: models
+              mountPath: /models
+      volumes:
+        - name: models
+          persistentVolumeClaim:
+            claimName: models

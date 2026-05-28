@@ -8,6 +8,7 @@ import (
 	"embed"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -20,7 +21,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/joho/godotenv"
+	"github.com/SamuelDBines/go-helpers/pkg/env"
+	"github.com/SamuelDBines/localmodel/internal/appconfig"
 )
 
 //go:embed bin/llama-cli
@@ -29,12 +31,20 @@ var embedded embed.FS
 var sessionID string
 
 var (
-	extractOnce      sync.Once
-	llamaCLIResolved string
+	extractOnce        sync.Once
+	llamaCLIResolved   string
 	llamaCLIExtractErr error
 )
 
 func init() {
+	cfgPath := os.Getenv("CONFIG_PATH")
+	if cfgPath == "" {
+		cfgPath = "config.yaml"
+	}
+	if err := appconfig.Load(cfgPath); err != nil {
+		log.Fatal(err)
+	}
+	appconfig.ApplyAsEnvDefaults()
 	loadDotEnv()
 
 	b := make([]byte, 8)
@@ -125,14 +135,17 @@ func runChat() {
 	fmt.Println("Commands: /exit, /quit, /clear")
 	fmt.Println()
 
-	stream := getenvBool("STREAM", true)
+	// Default STREAM=true only for MODE=server (SSE tokens). For MODE=cli, default false so
+	// we buffer stdout until the model loads — otherwise the user sees silence for minutes,
+	// presses Enter thinking it hung, and each empty line redraws ">" (looks like a runaway prompt).
+	stream := getenvBool("STREAM", inferenceMode() == "server")
 
 	switch inferenceMode() {
 	case "server":
 		fmt.Printf("MODE=server — using llama-server at %s (keep it running; model stays loaded).\n", llamaServerURL())
 	default:
 		fmt.Println("MODE=cli — each reply runs embedded llama-cli (cold load is slow). Use MODE=server + llama-server for instant follow-ups.")
-		fmt.Println("First reply may take a while; DEBUG=true prints llama-cli stderr.")
+		fmt.Println("First reply may take a while; DEBUG=true prints llama-cli stderr. Empty Enter only redraws \">\"; wait or set STREAM=true to stream tokens.")
 	}
 	fmt.Println()
 
@@ -197,6 +210,9 @@ func runServer() {
 			return
 		}
 
+		maxBody := appconfig.Global().MaxRequestBodyBytes()
+		r.Body = http.MaxBytesReader(w, r.Body, maxBody)
+
 		var req GenerateRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
@@ -205,6 +221,16 @@ func runServer() {
 
 		if strings.TrimSpace(req.Prompt) == "" {
 			http.Error(w, "prompt is required", http.StatusBadRequest)
+			return
+		}
+
+		modelPath := firstNonEmpty(
+			req.Model,
+			getenv("MODEL_PATH", ""),
+			"./models/qwen2.5-0.5b-instruct-q4_k_m.gguf",
+		)
+		if err := appconfig.ValidateGenerateRequest(modelPath, req.Prompt, req.Tokens); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 
@@ -389,7 +415,7 @@ func loadDotEnv() {
 		for i := 0; i < 12; i++ {
 			p := filepath.Join(dir, ".env")
 			if _, err := os.Stat(p); err == nil {
-				_ = godotenv.Load(p)
+				_ = env.Load(p)
 				return
 			}
 			parent := filepath.Dir(dir)
@@ -402,18 +428,18 @@ func loadDotEnv() {
 	if exe, err := os.Executable(); err == nil {
 		p := filepath.Join(filepath.Dir(exe), ".env")
 		if _, err := os.Stat(p); err == nil {
-			_ = godotenv.Load(p)
+			_ = env.Load(p)
 			return
 		}
 	}
-	_ = godotenv.Load()
+	_ = env.Load()
 }
 
 func debugPrintLlama(llamaPath, model string, args []string) {
 	fmt.Fprintf(os.Stderr, "[DEBUG] session=%s\n", sessionID)
 	fmt.Fprintf(os.Stderr, "[DEBUG] llama-cli=%s\n", llamaPath)
 	fmt.Fprintf(os.Stderr, "[DEBUG] model=%s\n", model)
-	sec := getenvInt("GENERATION_TIMEOUT_SECONDS", 120)
+	sec := getenvInt("GENERATION_TIMEOUT_SECONDS", 600)
 	if sec <= 0 {
 		fmt.Fprintf(os.Stderr, "[DEBUG] GENERATION_TIMEOUT_SECONDS=0 (no timer; subprocess runs until exit)\n")
 	} else {
@@ -439,7 +465,8 @@ func debugPrintLlama(llamaPath, model string, args []string) {
 }
 
 func generationContext(parent context.Context) (context.Context, context.CancelFunc) {
-	sec := getenvInt("GENERATION_TIMEOUT_SECONDS", 120)
+	// Default 10m: first cold mmap + large CTX_SIZE often exceeds 120s on laptop disks.
+	sec := getenvInt("GENERATION_TIMEOUT_SECONDS", 600)
 	if sec <= 0 {
 		return context.WithCancel(parent)
 	}
@@ -452,11 +479,14 @@ func explainLlamaExit(ctx context.Context, err error, stderr string) error {
 		return nil
 	}
 	if ctx.Err() != nil {
-		return fmt.Errorf("generation timeout or cancelled: %w (stderr: %s)", ctx.Err(), stderr)
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return fmt.Errorf("GENERATION_TIMEOUT_SECONDS wall-clock limit hit while llama-cli was still running (Metal init is early; GGUF mmap/KV setup can take many minutes). Remedies: set GENERATION_TIMEOUT_SECONDS=0 for no limit, raise the value, lower or omit CTX_SIZE, or use MODE=server with llama-server: %w", ctx.Err())
+		}
+		return fmt.Errorf("generation cancelled: %w", ctx.Err())
 	}
 	s := err.Error()
 	if strings.Contains(s, "signal: killed") || strings.Contains(s, "terminated") {
-		return fmt.Errorf("llama-cli process was killed (SIGKILL): often GENERATION_TIMEOUT_SECONDS (default 120) expires during slow model load, or the OS OOM-killed the worker — raise timeout (e.g. GENERATION_TIMEOUT_SECONDS=600), set GENERATION_TIMEOUT_SECONDS=0 to disable, or use DEBUG=true to watch stderr; original error: %w; stderr: %s", err, stderr)
+		return fmt.Errorf("llama-cli process was killed (SIGKILL): often GENERATION_TIMEOUT_SECONDS (default 600) expires during slow model load, or the OS OOM-killed the worker — raise timeout, set GENERATION_TIMEOUT_SECONDS=0 to disable, or use DEBUG=true to watch stderr; original error: %w; stderr: %s", err, stderr)
 	}
 	return fmt.Errorf("%w: %s", err, stderr)
 }
@@ -504,10 +534,21 @@ func runLlama(prompt string, req GenerateRequest, stream bool) (string, error) {
 	cmd.Stdin = stdinDev
 
 	var stderrBuf bytes.Buffer
-	if debug {
+	// Tee llama-cpp stderr when DEBUG or SHOW_LLAMA_START_NOTICE (default): load logs go to the
+	// terminal during long mmap/GPU init; buffer keeps a copy for error messages.
+	teeStderr := debug || getenvBool("SHOW_LLAMA_START_NOTICE", true)
+	if teeStderr {
 		cmd.Stderr = io.MultiWriter(&stderrBuf, os.Stderr)
 	} else {
 		cmd.Stderr = &stderrBuf
+	}
+
+	if !debug && getenvBool("SHOW_LLAMA_START_NOTICE", true) {
+		if stream {
+			fmt.Fprintln(os.Stderr, "[agent] llama-cli: stderr = Metal/GPU init, then GGUF load, then inference; stdout streams tokens after weights are ready.")
+		} else {
+			fmt.Fprintln(os.Stderr, "[agent] llama-cli: stderr = Metal/GPU init, then GGUF load (Metal lines are not “done yet”); full reply on stdout at the end.")
+		}
 	}
 
 	if stream {
@@ -536,6 +577,10 @@ func runLlama(prompt string, req GenerateRequest, stream bool) (string, error) {
 					break
 				}
 				return output.String(), fmt.Errorf("%w: %s", readErr, stderrBuf.String())
+			}
+			// Some Readers return (0, nil); avoid a busy loop.
+			if n == 0 {
+				time.Sleep(5 * time.Millisecond)
 			}
 		}
 
@@ -665,7 +710,6 @@ func argPrompt() string {
 
 	return strings.Join(os.Args[1:], " ")
 }
-
 func getenv(key, fallback string) string {
 	v := os.Getenv(key)
 	if v == "" {

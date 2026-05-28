@@ -5,3 +5,7 @@ bin/llama-cli.exe
 
 .env
 !.env.example
+config.yaml
+
+# Staged copy for internal/llamacli embed (from bin/llama-cli via makefile)
+internal/llamacli/bin/llama-cli

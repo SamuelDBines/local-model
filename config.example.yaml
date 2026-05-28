@@ -1,0 +1,28 @@
+# Copy to config.yaml and adjust. Precedence: shell env > .env > this file > built-in defaults.
+# CONFIG_PATH=/path/to/custom.yaml to use another file.
+
+model_path: ./models/qwen2.5-0.5b-instruct-q4_k_m.gguf
+listen_addr: 127.0.0.1:8787
+
+# cli = subprocess llama-cli per request | server = HTTP to llama-server (keep it running)
+mode: cli
+llama_server_url: http://127.0.0.1:8080
+llama_server_model: local-model
+
+tokens: "512"
+temp: "0.2"
+# Leave empty or omit to skip passing -c to llama-cli (often faster cold starts).
+# Large values (e.g. 8000) allocate a bigger KV cache every time llama-cli starts — in MODE=cli
+# that is once per chat message, so high ctx_size can make each reply feel much slower than a
+# single long-running llama-server or one interactive llama-cli session.
+ctx_size: ""
+
+# Wall-clock seconds for each llama-cli run (load + generate). Use 0 for unlimited (YAML can set 0 too).
+generation_timeout_seconds: 600
+
+# --- HTTP /generate policy (enforced in Go; llama does not read this file) ---
+max_request_body_bytes: 1048576
+max_prompt_chars: 100000
+max_tokens_request: 8192
+model_path_allowlist:
+  - ./models/

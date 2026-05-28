@@ -1,0 +1,38 @@
+# HTTP API wrapper: POST /generate (forwards to llama-server when MODE=server).
+# Build context: repo root (docker build -f docker/Dockerfile.agent .)
+
+FROM debian:bookworm-slim AS llama-build
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    git ca-certificates cmake build-essential \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /src
+RUN git clone --depth 1 https://github.com/ggml-org/llama.cpp llama.cpp
+WORKDIR /src/llama.cpp
+RUN cmake -B build -DCMAKE_BUILD_TYPE=Release \
+    && cmake --build build --config Release -j"$(nproc)"
+
+FROM golang:1.26-bookworm AS agent-build
+WORKDIR /app
+
+COPY go.mod go.sum ./
+RUN go mod download
+
+COPY . .
+# main.go embeds bin/llama-cli (required even when MODE=server).
+COPY --from=llama-build /src/llama.cpp/build/bin/llama-cli bin/llama-cli
+COPY --from=llama-build /src/llama.cpp/build/bin/llama-cli internal/llamacli/bin/llama-cli
+
+RUN CGO_ENABLED=0 go build -o /agent .
+
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=agent-build /agent /usr/local/bin/agent
+
+WORKDIR /app
+EXPOSE 8787
+
+ENTRYPOINT ["/usr/local/bin/agent"]
+CMD ["serve"]

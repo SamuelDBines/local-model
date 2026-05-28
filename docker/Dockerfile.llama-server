@@ -1,0 +1,25 @@
+# Inference backend: OpenAI-compatible llama-server (model stays loaded).
+# Build context: repo root (docker build -f docker/Dockerfile.llama-server .)
+
+FROM debian:bookworm-slim AS llama-build
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    git ca-certificates cmake build-essential \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /src
+RUN git clone --depth 1 https://github.com/ggml-org/llama.cpp llama.cpp
+COPY cmd/embeddingllama/docker-build-llama.sh /docker-build-llama.sh
+RUN chmod +x /docker-build-llama.sh && /docker-build-llama.sh
+
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates libgomp1 \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=llama-build /src/llama.cpp/build/bin/llama-server /usr/local/bin/llama-server
+
+ENV MODEL_PATH=/models/model.gguf
+EXPOSE 8080
+
+ENTRYPOINT ["/usr/local/bin/llama-server"]
+CMD ["--host", "0.0.0.0", "--port", "8080"]

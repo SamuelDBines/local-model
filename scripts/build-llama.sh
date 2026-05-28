@@ -24,6 +24,12 @@ else
   exit 1
 fi
 
-chmod +x bin/llama-cli 2>/dev/null || true
+if [ -f ".cache/llama.cpp/build/bin/llama-server" ]; then
+  cp ".cache/llama.cpp/build/bin/llama-server" "bin/llama-server"
+elif [ -f ".cache/llama.cpp/build/bin/Release/llama-server.exe" ]; then
+  cp ".cache/llama.cpp/build/bin/Release/llama-server.exe" "bin/llama-server.exe"
+fi
 
-echo "llama-cli copied to bin/"
+chmod +x bin/llama-cli bin/llama-server 2>/dev/null || true
+
+echo "llama-cli and llama-server copied to bin/"

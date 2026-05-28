@@ -1,0 +1,23 @@
+# Agent + llama runtime settings (env for Deployments and Jobs).
+# Edit MODEL_FILE / MODEL_VERSION before apply, or patch via kustomize.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: agent-model
+  namespace: localmodel
+  labels:
+    app.kubernetes.io/name: localmodel
+    app.kubernetes.io/component: agent-model
+data:
+  MODEL_FILE: "qwen2.5-0.5b-instruct-q4_k_m.gguf"
+  MODEL_VERSION: "v0.0.1"
+  MODEL_REPO: "SamuelDBines/kitsune-models"
+  # agent serve
+  MODE: "server"
+  LLAMA_SERVER_URL: "http://llama:8080"
+  LLAMA_SERVER_MODEL: "local"
+  ADDR: "0.0.0.0:8787"
+  USE_HISTORY: "false"
+  TOKENS: "512"
+  TEMP: "0.2"
+  GENERATION_TIMEOUT_SECONDS: "600"

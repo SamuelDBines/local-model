@@ -178,7 +178,6 @@ func argPrompt() string {
 
 	return strings.Join(os.Args[1:], " ")
 }
-
 func getenv(key, fallback string) string {
 	v := os.Getenv(key)
 	if v == "" {

@@ -1,0 +1,22 @@
+# Optional: expose ragserver outside the cluster (adjust host + ingressClassName).
+# Not included in kustomization.yaml by default.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: ragserver
+  namespace: ragserver
+  labels:
+    app.kubernetes.io/name: ragserver
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: ragserver.local
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: ragserver
+                port:
+                  number: 8090

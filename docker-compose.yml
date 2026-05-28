@@ -1,0 +1,73 @@
+# Internal API: other containers reach agent at http://agent:8787/generate
+# llama-server loads the GGUF once at http://llama:8080
+#
+# Usage:
+#   docker compose build
+#   docker compose up -d
+#   docker compose run --rm curl-test   # smoke test on the internal network
+#
+# Put a .gguf in ./models/ (see INSTALL-LOCAL.md) or run: make model
+
+services:
+  llama:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.llama-server
+    command:
+      - -m
+      - /models/${MODEL_FILE:-qwen2.5-0.5b-instruct-q4_k_m.gguf}
+      - --host
+      - "0.0.0.0"
+      - --port
+      - "8080"
+    volumes:
+      - ./models:/models:ro
+    expose:
+      - "8080"
+    networks:
+      - inference
+    restart: unless-stopped
+
+  agent:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.agent
+    environment:
+      MODE: server
+      LLAMA_SERVER_URL: http://llama:8080
+      LLAMA_SERVER_MODEL: local
+      ADDR: 0.0.0.0:8787
+      USE_HISTORY: "false"
+      TOKENS: "512"
+      TEMP: "0.2"
+      GENERATION_TIMEOUT_SECONDS: "600"
+    depends_on:
+      - llama
+    expose:
+      - "8787"
+    networks:
+      - inference
+    restart: unless-stopped
+
+  # Optional: hit the API from inside the compose network (no host port publish).
+  curl-test:
+    image: curlimages/curl:8.5.0
+    profiles:
+      - test
+    networks:
+      - inference
+    depends_on:
+      - agent
+    command:
+      - -sS
+      - -X
+      - POST
+      - http://agent:8787/generate
+      - -H
+      - Content-Type: application/json
+      - -d
+      - '{"prompt":"Say hello in one short sentence.","tokens":"32"}'
+
+networks:
+  inference:
+    driver: bridge

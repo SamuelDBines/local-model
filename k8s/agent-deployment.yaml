@@ -1,0 +1,65 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: agent
+  namespace: localmodel
+  labels:
+    app.kubernetes.io/name: localmodel
+    app.kubernetes.io/component: agent
+spec:
+  selector:
+    app.kubernetes.io/name: localmodel
+    app.kubernetes.io/component: agent
+  ports:
+    - name: http
+      port: 8787
+      targetPort: 8787
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agent
+  namespace: localmodel
+  labels:
+    app.kubernetes.io/name: localmodel
+    app.kubernetes.io/component: agent
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: localmodel
+      app.kubernetes.io/component: agent
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: localmodel
+        app.kubernetes.io/component: agent
+    spec:
+      containers:
+        - name: agent
+          image: localmodel/agent:latest
+          imagePullPolicy: IfNotPresent
+          envFrom:
+            - configMapRef:
+                name: agent-model
+          args:
+            - serve
+          ports:
+            - name: http
+              containerPort: 8787
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              memory: "512Mi"
+          readinessProbe:
+            tcpSocket:
+              port: 8787
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket:
+              port: 8787
+            initialDelaySeconds: 15
+            periodSeconds: 30
